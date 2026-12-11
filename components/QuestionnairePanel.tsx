@@ -38,13 +38,23 @@ export function QuestionnairePanel({ questions, onSubmit }: QuestionnairePanelPr
   const [draft, setDraft] = useState<QuestionnaireDraft>(emptyQuestionnaireDraft);
   const [openNotes, setOpenNotes] = useState<Record<number, boolean>>({});
   const [previewIndex, setPreviewIndex] = useState<Record<number, number>>({});
+  const [minimized, setMinimized] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLButtonElement>(null);
   const reviewIndex = questions.length;
   const singleQuestion = questions.length === 1;
 
   useEffect(() => {
     dialogRef.current?.focus();
   }, []);
+
+  // Minimizing unmounts the dialog, so focus goes back to the body; moving it to
+  // the dock keeps the minimized form reachable by keyboard, and back to the
+  // dialog when it is restored.
+  useEffect(() => {
+    if (minimized) dockRef.current?.focus();
+    else dialogRef.current?.focus();
+  }, [minimized]);
 
   const cancel = useCallback(() => {
     onSubmit(cancelledQuestionnaireResult());
@@ -57,13 +67,16 @@ export function QuestionnairePanel({ questions, onSubmit }: QuestionnairePanelPr
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // A minimized panel is out of the way on purpose; cancelling the whole
+      // questionnaire from behind the chat is not what Escape means there.
+      if (minimized) return;
       event.preventDefault();
       event.stopPropagation();
       cancel();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [cancel]);
+  }, [cancel, minimized]);
 
   const primaryAction = useCallback(() => {
     if (singleQuestion || activeIndex >= reviewIndex) {
@@ -246,6 +259,28 @@ export function QuestionnairePanel({ questions, onSubmit }: QuestionnairePanelPr
       ? t("questionnaire.review")
       : t("questionnaire.next");
 
+  if (minimized) {
+    return (
+      <div className={styles.dock}>
+        <button
+          ref={dockRef}
+          type="button"
+          className={styles.dockButton}
+          aria-expanded={false}
+          title={t("questionnaire.restore")}
+          onClick={() => setMinimized(false)}
+        >
+          <ChevronIcon direction="up" />
+          <span className={styles.dockTitle}>{t("questionnaire.title")}</span>
+          <span className={styles.badge}>
+            {t("questionnaire.progress", { answered: answeredCount, total: questions.length })}
+          </span>
+          <span className={styles.dockHint}>{t("questionnaire.restore")}</span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className={styles.overlay}>
       <div
@@ -258,14 +293,27 @@ export function QuestionnairePanel({ questions, onSubmit }: QuestionnairePanelPr
       >
         <div className={styles.header}>
           <div className={styles.title}>
-            <span>{t("questionnaire.title")}</span>
+            <span className={styles.titleText}>{t("questionnaire.title")}</span>
             <span className={styles.badge}>
               {t("questionnaire.progress", { answered: answeredCount, total: questions.length })}
             </span>
           </div>
-          <button type="button" className={styles.button} onClick={cancel}>
-            {t("questionnaire.cancel")}
-          </button>
+          <div className={styles.headerActions}>
+            <button
+              type="button"
+              className={styles.button}
+              aria-expanded={true}
+              aria-label={t("questionnaire.minimize")}
+              title={t("questionnaire.minimize")}
+              onClick={() => setMinimized(true)}
+            >
+              <ChevronIcon direction="down" />
+              <span className={styles.minimizeLabel}>{t("questionnaire.minimize")}</span>
+            </button>
+            <button type="button" className={styles.button} onClick={cancel}>
+              {t("questionnaire.cancel")}
+            </button>
+          </div>
         </div>
 
         {!singleQuestion && (
@@ -324,6 +372,28 @@ export function QuestionnairePanel({ questions, onSubmit }: QuestionnairePanelPr
         </div>
       </div>
     </div>
+  );
+}
+
+function ChevronIcon({ direction }: { direction: "up" | "down" }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+      focusable="false"
+      style={{ flexShrink: 0 }}
+    >
+      <path
+        d={direction === "down" ? "M2.5 4.5L6 8l3.5-3.5" : "M2.5 7.5L6 4l3.5 3.5"}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 

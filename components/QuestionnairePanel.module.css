@@ -52,6 +52,73 @@
   color: var(--accent-contrast);
   font-size: 11px;
   font-weight: 650;
+  white-space: nowrap;
+}
+
+/* A long title truncates instead of pushing the header buttons off-screen. */
+.titleText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Minimized form: a docked bar that leaves the chat usable behind it. */
+.dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  z-index: 95;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+
+.dockButton {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.dockButton:hover {
+  border-color: var(--accent);
+}
+
+.dockButton:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dockTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dockHint {
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .tabs {
@@ -383,6 +450,9 @@
 }
 
 .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 6px 12px;
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -410,6 +480,22 @@
 .buttonPrimary:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+@media (max-width: 560px) {
+  /* The dock keeps the whole bar as one button; on a phone the label would
+     wrap under the title and truncate it. */
+  .dockHint {
+    display: none;
+  }
+
+  .minimizeLabel {
+    display: none;
+  }
+
+  .dockButton {
+    padding: 7px 10px;
+  }
 }
 
 @media (max-width: 760px) {

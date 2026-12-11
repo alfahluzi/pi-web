@@ -102,7 +102,9 @@ overlay as text and feeds a hidden `<textarea>`'s keystrokes to it as escape
 sequences. That works, but it is not a UI. `ask_user_question` now renders as a
 real React form instead — tabs per question, side-by-side option previews,
 multi-select checkboxes, per-question and global notes, the `Type something.`
-row, and Cancel / Next / Review / Submit buttons.
+row, and Cancel / Next / Review / Submit buttons. Minimize docks the form as a
+bar above the chat area, with the draft intact; Escape cancels only while the
+dialog is open, and the bar brings it back.
 
 How it works (all in `lib/rpc-manager.ts`, `lib/questionnaire.ts`,
 `components/QuestionnairePanel.tsx`):

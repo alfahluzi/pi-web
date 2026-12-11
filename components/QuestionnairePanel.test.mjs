@@ -114,3 +114,14 @@ test("an option without a preview does not break the preview pane", () => {
   assert.match(html, /rich/);
   assert.match(html, /<code[^>]*>code<\/code>/);
 });
+
+test("the dialog header offers a minimize control next to cancel", () => {
+  const html = render(singleSelect);
+
+  // A minimized panel reports `aria-expanded="false"` instead; the dialog keeps
+  // the control reachable next to Cancel.
+  assert.match(html, /aria-expanded="true"/);
+  assert.match(html, /title="Minimize"/);
+  assert.match(html, />Minimize</);
+  assert.match(html, />Cancel</);
+});

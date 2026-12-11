@@ -842,6 +842,8 @@ export const zhCNLocale: LocalePlugin = {
     "questionnaire.progress": "已答 {answered}/{total}",
     "questionnaire.questionNumber": "问题 {number}",
     "questionnaire.cancel": "取消",
+    "questionnaire.minimize": "最小化",
+    "questionnaire.restore": "显示问题",
     "questionnaire.review": "复核",
     "questionnaire.reviewHint": "确认下面的答案后再提交。留空的问题不会发送给模型。",
     "questionnaire.back": "上一步",

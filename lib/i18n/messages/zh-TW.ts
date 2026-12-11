@@ -842,6 +842,8 @@ export const zhTWLocale: LocalePlugin = {
     "questionnaire.progress": "已答 {answered}/{total}",
     "questionnaire.questionNumber": "問題 {number}",
     "questionnaire.cancel": "取消",
+    "questionnaire.minimize": "最小化",
+    "questionnaire.restore": "顯示問題",
     "questionnaire.review": "檢視",
     "questionnaire.reviewHint": "確認下方答案後再送出。留空的問題不會傳給模型。",
     "questionnaire.back": "上一步",

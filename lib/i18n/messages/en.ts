@@ -842,6 +842,8 @@ export const enLocale: LocalePlugin = {
     "questionnaire.progress": "{answered}/{total} answered",
     "questionnaire.questionNumber": "Question {number}",
     "questionnaire.cancel": "Cancel",
+    "questionnaire.minimize": "Minimize",
+    "questionnaire.restore": "Show question",
     "questionnaire.review": "Review",
     "questionnaire.reviewHint": "Check the answers below, then submit. Questions you leave empty are not sent to the model.",
     "questionnaire.back": "Back",
