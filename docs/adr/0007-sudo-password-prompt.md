@@ -92,10 +92,14 @@ useless.
 
 ## Consequences
 
-- Only pi-web's built-in bash tool has this. A user extension that replaces
-  `bash` wins over it (`preferUserBashExtension`), and sub-agent sessions load
-  neither, so they keep the plain "terminal required" failure. That is the same
-  boundary the sanitized command environment already has.
+- A user extension's own `bash` keeps priority over pi-web's stand-in
+  (`preferUserBashExtension`), and it now gets the prompt too: that function
+  decorates the winning tool's `execute` with `withSudoPasswordPrompt()`, which
+  injects the prefix the same way `commandPrefix` is injected and reads the
+  rejection out of the returned result instead of a stream. It still does not
+  get `withSudoFailureDetection()`, whose effect the result scan reproduces, and
+  it still does not get ADR 0001's sanitized environment. Sub-agent sessions load
+  neither extension, so they keep the plain "terminal required" failure.
 - Only `sudo` reached as a bare command word is covered. `/usr/bin/sudo …`
   bypasses the shell function, so `commandNeedsSudo` deliberately does not treat
   it as an invocation — prompting there would write the password for a run that

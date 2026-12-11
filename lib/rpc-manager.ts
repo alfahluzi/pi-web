@@ -4119,6 +4119,14 @@ export async function startRpcSession(
     // The bash extension is built before the wrapper exists, so its sudo
     // prompter is a forward reference filled in right after construction.
     const sudoPasswordSourceRef: { current?: SudoPasswordSource } = {};
+    // One adapter for both consumers: the host bash extension below, and the
+    // decoration a user extension's own `bash` gets from `preferUserBashExtension`.
+    const sudoPasswords: SudoPasswordSource = {
+      requestPassword: (command, signal) => (
+        sudoPasswordSourceRef.current?.requestPassword(command, signal) ?? Promise.resolve(undefined)
+      ),
+      forgetPassword: () => sudoPasswordSourceRef.current?.forgetPassword(),
+    };
     // codemode, tool-search, and mcp, as the pi CLI loads them, and the host that decides
     // which MCP servers the session connects (ADR 0006).
     const builtins = subagentResources || chatOnly || sideChatTools
@@ -4183,12 +4191,7 @@ export async function startRpcSession(
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
                 settings: settingsManager,
-                sudoPasswords: {
-                  requestPassword: (command, signal) => (
-                    sudoPasswordSourceRef.current?.requestPassword(command, signal) ?? Promise.resolve(undefined)
-                  ),
-                  forgetPassword: () => sudoPasswordSourceRef.current?.forgetPassword(),
-                },
+                sudoPasswords,
               }),
               createProjectCommandPowerShellExtension({ cwd: sessionCwd }),
               createSubagentExtension(
@@ -4198,7 +4201,7 @@ export async function startRpcSession(
               ),
             ],
             extensionsOverride: (base) => preferUserPowerShellExtension(
-              preferUserBashExtension(preferPiWebSubagentExtension(base)),
+              preferUserBashExtension(preferPiWebSubagentExtension(base), sudoPasswords),
             ),
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),

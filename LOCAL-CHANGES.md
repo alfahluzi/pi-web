@@ -213,6 +213,12 @@ runs the command without a password, exactly as before the feature.
 - sudo-rs (Ubuntu 26.04) ignores `SUDO_ASKPASS` without `-A`; the prefix passes
   it. `/usr/bin/sudo`, `xargs sudo`, `sh -c 'sudo …'` and `eval` are not covered,
   because `commandNeedsSudo()` is a scan and not a parser.
+- A user extension's `bash` keeps priority over the host extension and now
+  prompts as well: `preferUserBashExtension()` decorates that tool's `execute`
+  with `withSudoPasswordPrompt()`, which prefixes the command the way
+  `commandPrefix` does and detects a rejected password in the returned result —
+  there is no output stream at that layer — without taking the tool back or
+  handing it the sanitized environment.
 
 ## Rebase history
 

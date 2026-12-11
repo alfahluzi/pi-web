@@ -4,9 +4,12 @@ import {
   createLocalPowerShellOperations,
   createPowerShellToolDefinition,
   getAgentDir,
+  type AgentToolResult,
   type BashOperations,
+  type ExtensionToolContext,
   type InlineExtension,
   type LoadExtensionsResult,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import {
@@ -24,6 +27,9 @@ const POWERSHELL_HOST_EXTENSION_PATH = `<inline:${POWERSHELL_HOST_EXTENSION_NAME
 // Pi's own abort path settles well within this once the process tree is gone.
 const ABORT_SETTLE_GRACE_MS = 1000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+// A definition carries the tag once decorated, so a second pass over the same
+// extension (a resource reload) cannot stack a second prefix on the command.
+const SUDO_WRAPPED_BASH = Symbol.for("pi-web.sudoWrappedBash");
 
 /**
  * Operator-supplied sudo password plumbing, wired to the session wrapper.
@@ -202,6 +208,109 @@ export function withSudoFailureDetection(
   };
 }
 
+/**
+ * A tool definition seen through the bash-shaped slice {@link withSudoPasswordPrompt}
+ * decorates. `ToolDefinition`'s default schema parameter types `params` as
+ * `unknown`, and `RegisteredTool.definition` carries whatever schema its own
+ * extension chose, so the definition is cast at this boundary and every use
+ * below narrows instead.
+ */
+type BashShapedToolDefinition = {
+  execute(
+    toolCallId: string,
+    params: unknown,
+    signal: AbortSignal | undefined,
+    onUpdate: ((update: AgentToolResult<unknown>) => void) | undefined,
+    context: ExtensionToolContext,
+  ): Promise<AgentToolResult<unknown>>;
+};
+
+function isShellCommandParams(params: unknown): params is Record<string, unknown> & { command: string } {
+  return typeof params === "object"
+    && params !== null
+    && typeof (params as { command?: unknown }).command === "string";
+}
+
+/**
+ * Every place a bash result can carry sudo's rejection message.
+ *
+ * `content[]` is truncated to the last 100 lines / 50 KB while
+ * `structuredContent.output` keeps the whole run, so a rejected password that
+ * scrolled past the truncation point (`sudo foo; seq 1 200`) is only visible in
+ * the second one.
+ */
+function sudoFailureTexts(result: AgentToolResult<unknown>): string[] {
+  const texts = result.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+  const structured = result.structuredContent;
+  if (typeof structured === "object" && structured !== null && "output" in structured) {
+    const output = structured.output;
+    if (typeof output === "string") texts.push(output);
+  }
+  return texts;
+}
+
+/**
+ * Give a user extension's own `bash` the browser sudo prompt without taking the
+ * tool away from it.
+ *
+ * A user extension that registers `bash` wins over pi-web's stand-in
+ * ({@link preferUserBashExtension}), which also means it does not get the
+ * sanitized environment of ADR 0001 by design. The password prompt is different:
+ * without it every `sudo` in that session dies with "a terminal is required to
+ * authenticate" and no dialog ever opens. So this decorates `execute` only — the
+ * command is prefixed exactly the way pi applies `commandPrefix`, and the
+ * rejection check runs on the returned result because there is no output stream
+ * this layer can watch.
+ */
+export function withSudoPasswordPrompt(
+  definition: ToolDefinition,
+  sudoPasswords: SudoPasswordSource,
+): ToolDefinition {
+  if (Reflect.get(definition, SUDO_WRAPPED_BASH) === true) return definition;
+  const original = definition as unknown as BashShapedToolDefinition;
+
+  const wrapped: ToolDefinition = {
+    ...definition,
+    async execute(toolCallId, params, signal, onUpdate, context) {
+      // A tool merely named `bash` need not take a shell command; leave those be.
+      if (!isShellCommandParams(params) || !commandNeedsSudo(params.command) || signal?.aborted) {
+        return original.execute(toolCallId, params, signal, onUpdate, context);
+      }
+      const password = await sudoPasswords.requestPassword(params.command, signal);
+      if (!password) return original.execute(toolCallId, params, signal, onUpdate, context);
+
+      const askpass = createSudoAskpass(password);
+      try {
+        const result = await original.execute(
+          toolCallId,
+          { ...params, command: `${sudoShellPrefix(askpass.scriptPath)}\n${params.command}` },
+          signal,
+          onUpdate,
+          context,
+        );
+        if (sudoFailureTexts(result).some((text) => SUDO_AUTH_FAILURE_PATTERN.test(text))) {
+          sudoPasswords.forgetPassword();
+        }
+        return result;
+      } catch (error) {
+        // sudo's own message is part of the thrown detail a tool may append.
+        if (error instanceof Error && SUDO_AUTH_FAILURE_PATTERN.test(error.message)) {
+          sudoPasswords.forgetPassword();
+        }
+        throw error;
+      } finally {
+        try {
+          askpass.dispose();
+        } catch {
+          // Cleanup must never replace the command's own result or error.
+        }
+      }
+    },
+  };
+  Object.defineProperty(wrapped, SUDO_WRAPPED_BASH, { value: true });
+  return wrapped;
+}
+
 export function createProjectCommandBashExtension(options: {
   cwd: string;
   settings: ProjectShellSettings;
@@ -306,8 +415,31 @@ function preferUserToolExtension(base: LoadExtensionsResult, hostPath: string, t
   };
 }
 
-export function preferUserBashExtension(base: LoadExtensionsResult): LoadExtensionsResult {
-  return preferUserToolExtension(base, HOST_EXTENSION_PATH, "bash");
+/**
+ * Drop the host `bash` stand-in when a user extension owns the tool, and give
+ * that user tool the sudo prompt the dropped extension would have provided.
+ *
+ * Subagent and Chat-only sessions pass no `sudoPasswords`: nothing prompts
+ * there, so the result is returned untouched.
+ */
+export function preferUserBashExtension(
+  base: LoadExtensionsResult,
+  sudoPasswords?: SudoPasswordSource,
+): LoadExtensionsResult {
+  const result = preferUserToolExtension(base, HOST_EXTENSION_PATH, "bash");
+  if (!sudoPasswords) return result;
+
+  const owner = result.extensions.find((extension) => extension.tools.has("bash"));
+  // No owner, or the host extension still owns it: that one wires sudo itself.
+  if (!owner || owner.path === HOST_EXTENSION_PATH) return result;
+  const registered = owner.tools.get("bash");
+  if (!registered) return result;
+
+  owner.tools.set("bash", {
+    ...registered,
+    definition: withSudoPasswordPrompt(registered.definition, sudoPasswords),
+  });
+  return result;
 }
 
 export function preferUserPowerShellExtension(base: LoadExtensionsResult): LoadExtensionsResult {
