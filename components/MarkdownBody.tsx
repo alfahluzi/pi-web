@@ -2,15 +2,18 @@
 
 import { createContext, Fragment, memo, useContext, useMemo, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
+import type { Element, Root } from "hast";
 import { useI18n } from "@/hooks/useI18n";
 import { copyText } from "@/lib/clipboard";
-import { parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
+import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLinkTarget } from "@/lib/file-links";
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { isAudioPath, isVideoPath } from "@/lib/file-types";
 import { isExternalMarkdownHref, jumpToMarkdownFragment, markdownAppUrlTransform, markdownDocumentRehypePlugins, markdownRehypePlugins, markdownRemarkPlugins, markdownTextLayoutRemarkPlugins, markdownUrlTransform, markdownUserRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
 import { parseFenceBlock, splitMarkdownBlocks } from "@/lib/markdown-blocks";
+import { isPlantUmlLang } from "@/lib/plantuml";
 import { ImagePreview } from "./ImagePreview";
 import { MermaidBlock, CodeBlock } from "./MermaidBlock";
+import { PlantUmlBlock } from "./PlantUmlBlock";
 import { SvgBlock } from "./SvgBlock";
 
 const MarkdownLinkContext = createContext(false);
@@ -20,7 +23,7 @@ interface MarkdownBodyProps {
   className?: string;
   isStreaming?: boolean;
   cwd?: string;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   /** A document reader's own links: relative paths and `#headings` stay in the reader. */
   onNavigateLink?: (href: string) => void;
   /** Text the user typed: every line ending is a line break and raw HTML shows as text, as in pi's TUI. */
@@ -80,7 +83,7 @@ function MathDisplay({ source, children }: { source: string; children: ReactNode
     }, () => {});
   };
   return (
-    <div className="markdown-math-display">
+    <div className="markdown-math-display" dir="ltr">
       {children}
       <button type="button" onClick={copy} className="markdown-code-action markdown-math-copy">
         {copied ? t("i18n.copied") : t("i18n.copy")}
@@ -88,6 +91,41 @@ function MathDisplay({ source, children }: { source: string; children: ReactNode
     </div>
   );
 }
+
+// Each block keeps the browser's first-strong rule (`dir="auto"`, or the CSS
+// `unicode-bidi: plaintext` on prose): code, formulas and bare URLs stay LTR
+// and, as isolates, never decide the surrounding text's direction.
+function markdownDirectionPlugin() {
+  return (tree: Root): void => {
+    const visit = (parent: Root | Element): void => {
+      for (const child of parent.children) {
+        if (child.type !== "element") continue;
+        const { tagName, properties } = child;
+        if (tagName === "span" && Array.isArray(properties.className) && properties.className.includes("katex")) {
+          properties.dir = "ltr";
+          continue;
+        }
+        visit(child);
+        if (properties.dir != null) continue;
+        if (tagName === "ol" || tagName === "ul" || tagName === "blockquote" || tagName === "table") {
+          properties.dir = "auto";
+        } else if (isBareUrlLink(child)) {
+          properties.dir = "ltr";
+        }
+      }
+    };
+    visit(tree);
+  };
+}
+
+function isBareUrlLink({ tagName, children }: Element): boolean {
+  if (tagName !== "a" || children.length !== 1) return false;
+  const label = children[0];
+  return label.type === "text" && /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S+$/i.test(label.value);
+}
+
+const markdownBidiRehypePlugins = [...(markdownRehypePlugins ?? []), markdownDirectionPlugin];
+const markdownBidiDocumentRehypePlugins = [...(markdownDocumentRehypePlugins ?? []), markdownDirectionPlugin];
 
 interface MarkdownBlockProps {
   markdown: string;
@@ -111,10 +149,11 @@ const MarkdownBlock = memo(function MarkdownBlock({ markdown, remarkPlugins, url
   );
 });
 
-/** A fenced block: a diagram's block for mermaid and svg, else a code block. */
+/** A fenced block: a diagram's block for mermaid, svg and plantuml, else a code block. */
 function renderFence(lang: string, code: string, isStreaming: boolean | undefined) {
   if (lang === "mermaid") return <MermaidBlock code={code} isStreaming={isStreaming} defaultPreview />;
   if (lang === "svg") return <SvgBlock code={code} isStreaming={isStreaming} />;
+  if (isPlantUmlLang(lang)) return <PlantUmlBlock code={code} lang={lang} isStreaming={isStreaming} />;
   return <CodeBlock code={code} lang={lang} isStreaming={isStreaming} />;
 }
 
@@ -137,6 +176,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
       return (
         <code
           className="markdown-inline-code"
+          dir="ltr"
           {...props}
         >
           {children}
@@ -170,9 +210,9 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
           </MarkdownLinkContext.Provider>
         );
       }
-      const filePath = onOpenFile ? resolveLocalFileHref(href, cwd) : null;
+      const fileLink = onOpenFile ? resolveLocalFileLink(href, cwd) : null;
       const openFile = onOpenFile;
-      if (!filePath || !openFile) {
+      if (!fileLink || !openFile) {
         return (
           <MarkdownLinkContext.Provider value={true}>
             <a href={href} {...props} target="_blank" rel="noopener noreferrer">
@@ -187,7 +227,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
         const target = event.currentTarget.getAttribute("target");
         if (target && target !== "_self") return;
         event.preventDefault();
-        openFile(filePath, parsePdfPageFragment(href) ?? undefined);
+        openFile(fileLink.path, fileLink.target);
       };
 
       return (
@@ -202,7 +242,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
       return <MarkdownImage cwd={cwd} {...props} />;
     },
     ol({ node, start, style, ...props }) {
-      // An outside marker wider than the list's left padding is clipped by
+      // An outside marker wider than the list's start padding is clipped by
       // .markdown-body's overflow-x, so the padding follows the largest number.
       const items = node?.children.filter((child) => child.type === "element" && child.tagName === "li").length ?? 0;
       const digits = String(Math.abs((start ?? 1) + Math.max(items, 1) - 1)).length;
@@ -213,11 +253,10 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
       if (typeof source === "string") return <MathDisplay source={source}>{children}</MathDisplay>;
       return <div {...props}>{children}</div>;
     },
-    table({ children }) {
-      // The frame draws the border; the scroller inside it fades its scrolled
-      // edges, which on the bordered box would fade the border too.
+    table({ children, dir }) {
+      // Put the direction on the frame so both the scroller and table follow it.
       return (
-        <div className="markdown-table-frame">
+        <div className="markdown-table-frame" dir={dir}>
           <div className="markdown-table-wrap">
             <table>{children}</table>
           </div>
@@ -227,7 +266,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
   }), [cwd, isStreaming, onOpenFile, onNavigateLink]);
 
   return (
-    <div className={["markdown-body", className].filter(Boolean).join(" ")}>
+    <div className={["markdown-body", "markdown-bidi", className].filter(Boolean).join(" ")}>
       {blocks.map((block, index) => {
         // While streaming, a block that is only a code fence skips the markdown
         // parser: a long fence grows every chunk, and parsing all of it again
@@ -240,7 +279,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
           markdown={block}
           remarkPlugins={keepTextLayout ? markdownTextLayoutRemarkPlugins : keepLineBreaks ? markdownUserRemarkPlugins : markdownRemarkPlugins}
           urlTransform={onOpenFile ? markdownUrlTransform : markdownAppUrlTransform}
-          rehypePlugins={onNavigateLink ? markdownDocumentRehypePlugins : markdownRehypePlugins}
+          rehypePlugins={onNavigateLink ? markdownBidiDocumentRehypePlugins : markdownBidiRehypePlugins}
           components={components}
         />
         );

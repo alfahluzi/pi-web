@@ -47,10 +47,11 @@ import {
 } from "./SettingsUi";
 import { itemsToSwitch, projectTrustReloadKey } from "./settings-ui-helpers";
 import { MarkdownBody } from "./MarkdownBody";
+import type { Translate } from "@/lib/i18n/types";
+import { readJsonOrThrow } from "@/lib/fetch-json";
+import { errorMessage } from "@/lib/errors";
 
 type SkillScope = "global" | "project" | "path";
-type Translate = ReturnType<typeof useI18n>["t"];
-
 function sourceLabel(skill: Skill): SkillScope {
   const src = skill.sourceInfo?.source;
   const scope = skill.sourceInfo?.scope;
@@ -92,6 +93,11 @@ export function applySkillToggleResults<
   return skills.map((skill) =>
     changed.has(skill.filePath) ? { ...skill, disableModelInvocation } : skill,
   );
+}
+
+/** What a refused toggle shows: a read-only file in the page's language, any other refusal as the route words it. */
+export function skillToggleError(result: Pick<SkillToggleResult, "error" | "code">, t: Translate): string | undefined {
+  return result.code === "read_only" ? t("skills.readOnly") : result.error;
 }
 
 function updateKey(skill: Skill): string | null {
@@ -200,14 +206,12 @@ function SkillDetail({
         const params = new URLSearchParams({ cwd, filePath: skill.filePath });
         if (documentPath !== rootDocument) params.set("document", documentPath);
         const response = await fetch(`/api/skills/content?${params}`, { signal: controller.signal });
-        const data = (await response.json()) as Partial<SkillContentResponse> & { error?: string };
-        if (!response.ok || data.error || typeof data.content !== "string") {
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
+        const data = await readJsonOrThrow<Partial<SkillContentResponse>>(response);
+        if (typeof data.content !== "string") throw new Error(`HTTP ${response.status}`);
         setInstructions(skillInstructionsBody(data.content, documentPath === rootDocument ? skill.name : undefined));
       } catch (error) {
         if (controller.signal.aborted) return;
-        setInstructionsError(error instanceof Error ? error.message : String(error));
+        setInstructionsError(errorMessage(error));
       }
     };
 
@@ -242,7 +246,7 @@ function SkillDetail({
             </span>
           )}
           {saveError && (
-            <span style={{ fontSize: 12, color: "#f87171", overflowWrap: "anywhere" }}>
+            <span style={{ fontSize: 12, color: "var(--danger)", overflowWrap: "anywhere" }}>
               {saveError}
             </span>
           )}
@@ -317,7 +321,7 @@ function SkillDetail({
             )}
           </div>
           {updateError && (
-            <span style={{ fontSize: 12, color: "#ef4444" }}>{updateError}</span>
+            <span style={{ fontSize: 12, color: "var(--danger)" }}>{updateError}</span>
           )}
         </ConfigField>
       )}
@@ -512,11 +516,11 @@ function AddSkillPanel({
 
         {/* Errors */}
         {searchError && (
-          <div style={{ fontSize: 12, color: "#f87171" }}>{searchError}</div>
+          <div style={{ fontSize: 12, color: "var(--danger)" }}>{searchError}</div>
         )}
         {installError && (
           <div
-            style={{ fontSize: 12, color: "#f87171", wordBreak: "break-word" }}
+            style={{ fontSize: 12, color: "var(--danger)", wordBreak: "break-word" }}
           >
             {installError}
           </div>
@@ -611,7 +615,7 @@ function AddSkillPanel({
                     flexShrink: 0,
                     background: isInstalled ? "rgba(34,197,94,0.1)" : "none",
                     color: isInstalled
-                      ? "#16a34a"
+                      ? "var(--success)"
                       : isInstalling
                         ? "var(--accent)"
                         : "var(--text-muted)",
@@ -667,8 +671,7 @@ export function SkillsConfig({
     setError(null);
     try {
       const res = await fetch(`/api/skills?cwd=${encodeURIComponent(cwd)}`);
-      const d = (await res.json()) as Partial<SkillsResponse> & { error?: string };
-      if (!res.ok || d.error) throw new Error(d.error ?? `HTTP ${res.status}`);
+      const d = await readJsonOrThrow<Partial<SkillsResponse>>(res);
       const list = d.skills ?? [];
       setSkills(list);
       setProjectResourcesLoaded(d.projectResourcesLoaded ?? true);
@@ -730,11 +733,7 @@ export function SkillsConfig({
           scope: skill?.install?.scope,
         }),
       });
-      const data = (await res.json()) as {
-        updates?: SkillUpdateResult[];
-        error?: string;
-      };
-      if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
+      const data = await readJsonOrThrow<{ updates?: SkillUpdateResult[] }>(res);
       setUpdateStatuses((current) => {
         const next = { ...current };
         for (const update of data.updates ?? []) {
@@ -743,7 +742,7 @@ export function SkillsConfig({
         return next;
       });
     } catch (e) {
-      setUpdateError(e instanceof Error ? e.message : String(e));
+      setUpdateError(errorMessage(e));
     } finally {
       setCheckingUpdates((current) => {
         const next = new Set(current);
@@ -790,7 +789,7 @@ export function SkillsConfig({
         },
       }));
     } catch (e) {
-      setUpdateError(e instanceof Error ? e.message : String(e));
+      setUpdateError(errorMessage(e));
     } finally {
       setUpdatingSkill(null);
     }
@@ -806,13 +805,14 @@ export function SkillsConfig({
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          cwd,
           filePath: skill.filePath,
           disableModelInvocation: next,
         }),
       });
-      const d = (await res.json()) as { success?: boolean; error?: string };
+      const d = (await res.json()) as { success?: boolean } & Pick<SkillToggleResult, "error" | "code">;
       if (!res.ok || d.error) {
-        setSaveError(d.error ?? `HTTP ${res.status}`);
+        setSaveError(skillToggleError(d, t) ?? `HTTP ${res.status}`);
         return;
       }
       setSkills((prev) =>
@@ -831,7 +831,7 @@ export function SkillsConfig({
         return n;
       });
     }
-  }, []);
+  }, [cwd, t]);
 
   // One PATCH for the whole group: each file is edited on its own and
   // reported separately, so the skills the route refuses keep their state and
@@ -849,10 +849,10 @@ export function SkillsConfig({
       const res = await fetch("/api/skills", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filePaths, disableModelInvocation }),
+        body: JSON.stringify({ cwd, filePaths, disableModelInvocation }),
       });
-      const d = (await res.json()) as { results?: SkillToggleResult[]; error?: string };
-      if (!res.ok || d.error || !d.results) throw new Error(d.error ?? `HTTP ${res.status}`);
+      const d = await readJsonOrThrow<{ results?: SkillToggleResult[] }>(res);
+      if (!d.results) throw new Error(`HTTP ${res.status}`);
       const results = d.results;
       setSkills((prev) => applySkillToggleResults(prev, results, disableModelInvocation));
       const failures = results.filter((result) => result.error);
@@ -862,12 +862,12 @@ export function SkillsConfig({
           group,
           error: [
             t("skills.bulkFailed", { count: failures.length, total: results.length }),
-            ...failures.map((failure) => `${names.get(failure.filePath) ?? failure.filePath}: ${failure.error}`),
+            ...failures.map((failure) => `${names.get(failure.filePath) ?? failure.filePath}: ${skillToggleError(failure, t)}`),
           ].join("\n"),
         });
       }
     } catch (e) {
-      setGroupStatus({ group, error: e instanceof Error ? e.message : String(e) });
+      setGroupStatus({ group, error: errorMessage(e) });
     } finally {
       setBulkGroup(null);
       setToggling((current) => {
@@ -876,7 +876,7 @@ export function SkillsConfig({
         return next;
       });
     }
-  }, [t]);
+  }, [cwd, t]);
 
   const selectedSkill = skills.find((s) => s.filePath === selected) ?? null;
   const bulkBusy = loading || toggling.size > 0 || updatingSkill !== null;
@@ -1072,7 +1072,7 @@ export function SkillsConfig({
             Object.values(updateStatuses).filter(
               (status) => status.state === "update-available",
             ).length > 0 && (
-              <span style={{ fontSize: 12, color: "#d97706" }}>
+              <span style={{ fontSize: 12, color: "var(--warning)" }}>
                 {
                   Object.values(updateStatuses).filter(
                     (status) => status.state === "update-available",

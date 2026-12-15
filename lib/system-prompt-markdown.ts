@@ -7,8 +7,8 @@ import { defaultSchema } from "rehype-sanitize";
  * - A bare `<tools>` line is an HTML block to Markdown: it swallows the list that
  *   follows and its own `</tools>` line, so the panel would show an empty body.
  *   Splitting the wrappers out as sections leaves the body ordinary Markdown.
- * - `markdownRemarkPlugins` starts with `[remarkFrontmatter, ["yaml"]]`, so a body
- *   that opens with a `---` line has that whole first block deleted.
+ * - Pi's Markdown pipeline no longer parses front matter, so a body that opens
+ *   with a `---` line renders as written instead of being swallowed.
  * - A tag-only line naming an HTML tag the pipeline can render (`<br>`,
  *   `<details>`/`<summary>`, `<div align="center">`) is prose, not a section.
  */
@@ -85,24 +85,9 @@ function flush(buffer: string[], depth: number, segments: SystemPromptSegment[])
   segments.push({
     kind: "prose",
     depth,
-    markdown: escapeStrayTags(neutralizeFrontmatter(body.join("\n"))),
+    markdown: escapeStrayTags(body.join("\n")),
     lineOriented,
   });
-}
-
-/**
- * `markdownRemarkPlugins` begins with `[remarkFrontmatter, ["yaml"]]`, which
- * deletes a leading `---` … `---` block. Only that block-start position is
- * touched, so the `---` horizontal rules deeper in an AGENTS.md body survive.
- */
-function neutralizeFrontmatter(markdown: string): string {
-  const lines = markdown.split("\n");
-  if (lines[0] !== "---") return markdown;
-  const close = lines.indexOf("---", 1);
-  if (close === -1) return markdown;
-  lines[0] = `\\${lines[0]}`;
-  lines[close] = `\\${lines[close]}`;
-  return lines.join("\n");
 }
 
 /** One line: escapes tag-like tokens outside code spans, carrying the code-span state over. */

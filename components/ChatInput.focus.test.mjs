@@ -1,30 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "typescript";
+import { createJiti } from "jiti";
 
-const source = ts.createSourceFile("ChatInput.tsx", readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-let command;
-let focusEffect;
-function visit(node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(source) === "runBuiltinCommand") {
-    command = node.initializer.arguments[0];
-  }
-  if (ts.isCallExpression(node) && node.expression.getText(source) === "useLayoutEffect"
-    && node.arguments[1]?.getText(source) === "[builtinCommandPending]") {
-    focusEffect = node.arguments[0];
-  }
-  ts.forEachChild(node, visit);
-}
-visit(source);
-function compile(node) {
-  const js = ts.transpileModule(`(${node.getText(source)})`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  return new Function("scope", `with (scope) { return ${js} }`);
-}
-const makeCommand = compile(command);
-const makeEffect = focusEffect ? compile(focusEffect) : () => () => {};
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const { builtinCommandFocusEffect, runLockedBuiltinCommand } = await jiti.import("../lib/composer-send.ts");
+
+// The command and the effect read the page's document: each composer puts its own in place.
+const pageDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+test.afterEach(() => {
+  if (pageDocument) Object.defineProperty(globalThis, "document", pageDocument);
+  else delete globalThis.document;
+});
 
 function composer({ focused = true } = {}) {
   const body = {};
@@ -49,20 +35,26 @@ function composer({ focused = true } = {}) {
     },
   };
   document.activeElement = focused ? textarea : other;
+  globalThis.document = document;
   const scope = {
-    document,
     attachedImages: [], attachedImagesRef: { current: [] },
     textareaRef: { current: textarea },
     builtinCommandPending: false,
     builtinCommandPendingRef: { current: false },
     builtinCommandFocusRef: { current: null },
     valueRef: { current: "/compact" },
-    canClearBuiltinCommandInput: (value, count, submitted) => value === submitted && count === 0,
+    draftKeyRef: { current: "session-a" },
+    storedDraftHolds: [],
+    holdStoredDraft(key) {
+      const hold = { key, released: false };
+      scope.storedDraftHolds.push(hold);
+      return () => { hold.released = true; };
+    },
     clearInput() { scope.valueRef.current = ""; },
     onBuiltinCommand: () => new Promise((done, fail) => { resolve = done; reject = fail; }),
     setBuiltinCommandPending(value) { scope.builtinCommandPending = value; },
   };
-  const effect = makeEffect(scope);
+  const effect = () => builtinCommandFocusEffect(scope.builtinCommandPending, scope.builtinCommandFocusRef);
   // The browser blurs a focused descendant when React commits disabled=true.
   let cleanup;
   function commit() {
@@ -74,7 +66,7 @@ function composer({ focused = true } = {}) {
   return {
     pointerDown: (target) => listeners.get("pointerdown")?.({ target }),
     scope, document, textarea, other, commit,
-    run: makeCommand(scope),
+    run: (msg) => runLockedBuiltinCommand(msg, { ...scope, attachedImageCount: scope.attachedImages.length }),
     finish: (result = { handled: true }) => resolve(result),
     fail: (error) => reject(error),
     focusCount: () => focusCount,
@@ -132,5 +124,21 @@ for (const scenario of ["other control", "outside text", "modal", "unmounted", "
     c.commit();
     assert.equal(c.document.activeElement, active);
     assert.equal(c.focusCount(), 0);
+  });
+}
+
+for (const [name, settle] of [
+  ["a finished command", (c) => c.finish()],
+  ["a refused command", (c) => c.finish({ handled: true, error: "No active session" })],
+  ["a throwing command", (c) => c.fail(new Error("failed"))],
+]) {
+  test(`${name} keeps its text out of stored drafts only while it runs`, async () => {
+    const c = composer();
+    const pending = c.run("/compact");
+    // Issued once: a reload while it runs must not bring the command back.
+    assert.deepEqual(c.scope.storedDraftHolds, [{ key: "session-a", released: false }]);
+    settle(c);
+    await pending.catch(() => {});
+    assert.deepEqual(c.scope.storedDraftHolds, [{ key: "session-a", released: true }]);
   });
 }

@@ -4,19 +4,26 @@
  * (nothing disk-backed for a transient session, archive disabled while a
  * family runs) are testable without a DOM. Fork leaves the source untouched
  * (it copies the finished entries of its current branch), so it is offered
- * everywhere: while the family runs and from the archive too. Open in new tab
- * only navigates (a browser tab loads the session's link): it is offered
- * everywhere a saved session is, after the actions that manage the session and
- * before Delete. Never first: a menu's first item takes focus when it opens,
- * so Enter right after opening would leave the tab. Also the requests behind
- * a project group's "Delete all sessions", with `fetch` passed in.
+ * everywhere: while the family runs and from the archive too. Insert into chat
+ * only adds a chip to the open composer (nothing is written), so it is offered
+ * everywhere a saved session is, beside Open in new tab. Open in new tab only
+ * navigates (a browser tab loads the session's link): it is offered everywhere
+ * a saved session is, after the actions that manage the session and before
+ * Delete. Never first: a menu's first item takes focus when it opens, so Enter
+ * right after opening would leave the tab. Also the requests behind a project
+ * group's "Delete all sessions" and behind a row's Delete, with `fetch` passed in.
  */
 
+import type { MessageKey } from "./i18n/types";
+import { clearDraft } from "./draft-store";
+import type { SessionFamily } from "./session-family";
 import { projectNameOf, type SidebarFamilyStatus, type SidebarProject, type SidebarRow } from "./session-tree";
 import type { SessionUiStateRequest } from "./session-ui-state-shared";
+import { errorMessage } from "./errors";
 
 export type SessionMenuActionId =
   | "open-new-tab"
+  | "insert-into-chat"
   | "pin"
   | "unpin"
   | "rename"
@@ -49,6 +56,7 @@ export function sessionMenuEntries(
       { kind: "action", id: "pin", shortcut: "P" },
       { kind: "action", id: "rename", shortcut: "R" },
       { kind: "action", id: "fork", shortcut: "F" },
+      { kind: "action", id: "insert-into-chat", shortcut: "I" },
       openNewTab,
       { kind: "separator" },
       { kind: "action", id: "delete", shortcut: "D" },
@@ -63,6 +71,7 @@ export function sessionMenuEntries(
     status.running
       ? { kind: "action", id: "archive", shortcut: "A", disabledReason: "running" }
       : { kind: "action", id: "archive", shortcut: "A" },
+    { kind: "action", id: "insert-into-chat", shortcut: "I" },
     openNewTab,
     { kind: "separator" },
     { kind: "action", id: "delete", shortcut: "D" },
@@ -98,7 +107,7 @@ export function projectRenameRequest(
  * message key and its parameters: a known refusal says why in the user's
  * language, anything else shows the server's error.
  */
-export function forkFailureMessage(code: string | undefined, error: string): { key: string; params?: { error: string } } {
+export function forkFailureMessage(code: string | undefined, error: string): { key: MessageKey; params?: { error: string } } {
   switch (code) {
     case "not_found": return { key: "sidebar.forkNotFound" };
     case "unsaved": return { key: "sidebar.forkUnsaved" };
@@ -121,7 +130,7 @@ export function projectMoveRefusalMessage(
   code: string | undefined,
   error: string,
   detail?: string,
-): { key: string; params?: { error: string } } {
+): { key: MessageKey; params?: { error: string } } {
   switch (code) {
     case "sessions-running": return { key: "sidebar.moveProjectRunning" };
     case "destination-exists": return { key: "sidebar.moveProjectDestinationExists" };
@@ -157,7 +166,7 @@ export function projectMoveRefusalMessage(
 export function worktreeCreateFailure(
   data: { error?: string; code?: string; branch?: string; worktreePath?: string },
   status: number,
-): { key: string; params: { branch: string; path: string } } | { error: string } {
+): { key: MessageKey; params: { branch: string; path: string } } | { error: string } {
   const key = data.code === "branch_in_use" ? "sidebar.worktreeBranchInUse"
     : data.code === "branch_worktree_missing" ? "sidebar.worktreeBranchMissing"
     : null;
@@ -180,6 +189,22 @@ export interface ProjectSessionsDeleteOutcome {
   running: string[];
   /** Why a request failed; the parts sent before it were deleted. */
   error: string | null;
+}
+
+/**
+ * Deletes one session family: the server deletes its subagent sessions with it.
+ * Drafts are kept in this browser's storage: they go with their sessions, only
+ * once the server deleted them. `onDeleted` hears of the root either way.
+ */
+export async function deleteSessionFamily(
+  family: SessionFamily,
+  fetchImpl: typeof fetch,
+  onDeleted?: (sessionId: string) => void,
+): Promise<void> {
+  const session = family.root;
+  const res = await fetchImpl(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+  if (res.ok) [session, ...family.subagents].forEach((member) => clearDraft(member.id));
+  onDeleted?.(session.id);
 }
 
 /**
@@ -210,7 +235,7 @@ export async function deleteProjectSessions(
       outcome.deletedRoots.push(...part.filter((id) => deleted.has(id)));
       outcome.running.push(...(data.running ?? []));
     } catch (error) {
-      outcome.error = error instanceof Error ? error.message : String(error);
+      outcome.error = errorMessage(error);
       break;
     }
   }

@@ -19,15 +19,14 @@ import {
   mcpSignInShared,
   type McpSignInRun,
 } from "./mcp-sign-in-helpers";
-
-type Translate = ReturnType<typeof useI18n>["t"];
+import type { MessageKey, Translate } from "@/lib/i18n/types";
 
 /**
  * Why a sign-in request or Sign out failed, in sign-in words where the reason
  * has them. A sign-in request that timed out may still have started one,
  * which Sign in joins; a Sign out that did may still have been made.
  */
-function signInFailureText(failure: McpActionFailure, t: Translate, timedOutKey = "mcp.signIn.requestTimedOut"): string {
+function signInFailureText(failure: McpActionFailure, t: Translate, timedOutKey: MessageKey = "mcp.signIn.requestTimedOut"): string {
   if (failure.timedOut) return t(timedOutKey);
   const key = failure.reason ? MCP_SIGN_IN_REFUSAL_KEYS[failure.reason] : undefined;
   if (key) return t(key);

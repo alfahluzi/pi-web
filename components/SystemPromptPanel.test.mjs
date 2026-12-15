@@ -51,7 +51,7 @@ const toolsPrompt = "<tools>\n- read: Read file contents\n- bash: Run\n</tools>"
 test("wrapper tags become labelled sections over real markdown", () => {
   const html = renderPanel({ prompt: toolsPrompt });
   assert.match(html, /class="system-prompt-section-name">tools</);
-  assert.match(html, /<ul>/);
+  assert.match(html, /<ul(?: dir="auto")?>/);
   assert.match(html, /<li>read: Read file contents<\/li>/);
 });
 

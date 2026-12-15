@@ -18,6 +18,7 @@ import { createPiWebMcpTransportFactory } from "./mcp-transport";
 import { loadPiSdkInternals, type PiSdkInternals, type PiSdkInternalsResult } from "./pi-sdk-internals";
 import { mayReadProjectConfigNow } from "./project-trust";
 import { PROJECT_SETTINGS_MAX_BYTES, readRegularFileText } from "./regular-file";
+import { errorMessage } from "./errors";
 
 // The built-in extensions the pi CLI prepends from a module the SDK does not
 // export (ADR 0006, "Loading"). Normal sessions load them under the CLI's
@@ -41,10 +42,6 @@ export function isMcpDisabledByOperator(environment: NodeJS.ProcessEnv = process
   return value !== undefined && value !== "" && value !== "0" && value !== "false";
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 // ---------------------------------------------------------------------------
 // Code mode sandbox self-test
 // ---------------------------------------------------------------------------
@@ -65,8 +62,10 @@ export interface CodemodeSelfTestOptions {
 
 /**
  * The SDK's codemode tool definition, taken from its public extension factory.
- * Only `registerTool` is used while loading; the stubs cover what a script
- * without tool calls, store writes, or `models` reaches at run time.
+ * Loading registers the tool and a `before_agent_start` handler that writes
+ * the prompt's `codemode` section, which a self-test never needs; the stubs
+ * cover what a script without tool calls, store writes, or `models` reaches
+ * at run time.
  */
 async function sdkCodemodeDefinition(): Promise<ToolDefinition> {
   let definition: ToolDefinition | undefined;
@@ -74,8 +73,10 @@ async function sdkCodemodeDefinition(): Promise<ToolDefinition> {
     registerTool: (tool: ToolDefinition) => {
       definition = tool;
     },
+    on: () => {},
     getSettings: () => ({}),
     getAllTools: () => [],
+    getActiveTools: () => [],
     appendEntry: () => {},
   } as unknown as ExtensionAPI;
   await createCodemodeExtension({ models: false })(pi);
@@ -123,7 +124,7 @@ export async function runCodemodeSelfTest(options: CodemodeSelfTestOptions = {})
     const run = (async () => {
       const definition = await (options.createDefinition ?? sdkCodemodeDefinition)();
       // Without a session context the script reaches no tools, store, or models.
-      return await definition.execute("pi-web-self-test", { code: SELF_TEST_SCRIPT }, controller.signal, undefined, undefined as never);
+      return definition.execute("pi-web-self-test", { code: SELF_TEST_SCRIPT }, controller.signal, undefined, undefined as never);
     })();
     // A run that settles after the timeout must not surface as an unhandled rejection.
     run.catch(() => {});
@@ -507,6 +508,11 @@ export interface PiWebBuiltinExtensions {
   mcpHost: McpHost | undefined;
 }
 
+/** `builtin:codemode` as a normal session loads it: empty while the sandbox cannot run scripts. */
+function codemodeBuiltin(sandbox: BuiltinFeatureStatus): InlineExtension {
+  return builtin("codemode", sandbox.available ? createCodemodeExtension() : unavailableExtension);
+}
+
 /** The built-in extensions of a normal session and the host that feeds the MCP one. */
 export async function createPiWebBuiltinExtensions(
   options: PiWebBuiltinExtensionsOptions,
@@ -517,8 +523,16 @@ export async function createPiWebBuiltinExtensions(
     codemodeAvailable: () => sandbox.available,
     ...(options.mcpHost ? { mcpHost: options.mcpHost } : {}),
   });
-  return {
-    extensions: [builtin("codemode", sandbox.available ? createCodemodeExtension() : unavailableExtension), ...extensions],
-    mcpHost,
-  };
+  return { extensions: [codemodeBuiltin(sandbox), ...extensions], mcpHost };
+}
+
+/**
+ * A side chat's built-ins (ADR 0007): `codemode` alone, loaded as a normal session loads it,
+ * in the same place. Its `prepareLoadout` hook is what shapes a Code mode parent's requests
+ * (under `codemode.mode: "only"` it hides the direct tools' declarations), so without it the
+ * side chat's first request differs from the parent's from its head. No `tool-search` or `mcp`:
+ * a side chat connects no MCP server.
+ */
+export async function createSideChatBuiltinExtensions(): Promise<InlineExtension[]> {
+  return [codemodeBuiltin(await checkCodemodeSandbox())];
 }

@@ -6,7 +6,7 @@ const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"
 const tabBarSource = await readFile(new URL("./TabBar.tsx", import.meta.url), "utf8");
 
 function fileContentBlock() {
-  const start = source.indexOf("{/* Only the active viewer");
+  const start = source.indexOf("{/* Keep up to 3 recent file viewers mounted");
   const end = source.indexOf("</div>\n      </div>\n    </div>", start);
   assert.notEqual(start, -1, "file content comment not found");
   assert.notEqual(end, -1, "end of file content block not found");
@@ -21,9 +21,9 @@ function handleCloseFileTabBlock() {
   return source.slice(start, end);
 }
 
-test("the active file viewer reports draft changes", () => {
+test("a mounted file viewer reports draft changes", () => {
   const block = fileContentBlock();
-  assert.match(block, /onDirtyChange=\{\(dirty\) => handleFileDirtyChange\(activeFileTab\.id, dirty\)\}/);
+  assert.match(block, /onDirtyChange=\{\(dirty\) => handleFileDirtyChange\(tab\.id, dirty\)\}/);
 });
 
 test("the panel tab list marks file tabs that have unsaved drafts", () => {
@@ -33,7 +33,7 @@ test("the panel tab list marks file tabs that have unsaved drafts", () => {
 test("closing a dirty file tab confirms before dropping it", () => {
   const block = handleCloseFileTabBlock();
   const confirmIndex = block.indexOf('window.confirm(translate("i18n.discardUnsavedChanges"))');
-  const filterIndex = block.indexOf("prev.filter((t) => t.id !== tabId)");
+  const filterIndex = block.indexOf("setFileTabs((tabs) => tabs.filter((tab) => tab.id !== tabId))");
   assert.notEqual(confirmIndex, -1, "discard confirmation not found");
   assert.notEqual(filterIndex, -1, "file tab filtering not found");
   assert.ok(confirmIndex < filterIndex, "confirmation must run before the tab is filtered out");

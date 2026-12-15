@@ -41,12 +41,6 @@ function runHandleSessionDeleted(capturedSelectedSession, active) {
     setSelectedSession: (value) => { state.setSelectedSession.push(value); },
     setNewSessionCwd: (value) => { state.setNewSessionCwd.push(value); },
     setSessionKey: (fn) => { state.sessionKey = fn(state.sessionKey); },
-    setBranchTree() {},
-    setBranchActiveLeafId() {},
-    setBranchSwitchLocked() {},
-    setSystemPrompt() {},
-    setSystemTools() {},
-    setSystemInfoLoading() {},
     setActiveTopPanel() {},
     useCallback: (callback) => callback,
   });
@@ -94,4 +88,27 @@ test("a delete completing while the user is still on it falls back to the empty 
   assert.ok(state.newSessionDraftId);
   assert.equal(state.sessionKey, 1, "chat remounts as a fresh composer");
   assert.equal(state.routerReplaced, `?cwd=${encodeURIComponent("/project-a")}`);
+});
+
+test("a side chat's stored draft goes only once its delete succeeded", async () => {
+  const start = source.indexOf("  const handleDeleteFamilyMember = useCallback");
+  const end = source.indexOf("\n  }, [", start);
+  assert.notEqual(start, -1, "handleDeleteFamilyMember callback not found");
+  for (const refusal of [null, { error: "HTTP 500" }]) {
+    const cleared = [];
+    const context = vm.createContext({
+      useCallback: (callback) => callback,
+      deleteFamilyMember: async () => refusal,
+      clearDraft: (id) => cleared.push(id),
+      handleCloseFileTab() {},
+      selectedSessionRef: { current: null },
+      handleSelectSession() {},
+      setRefreshKey() {},
+      handleSessionDeleted() {},
+    });
+    const handleDeleteFamilyMember = vm.runInContext(stripTypeScriptTypes(`${source.slice(start, end)}\n  }, []);\nhandleDeleteFamilyMember`), context);
+    const error = await handleDeleteFamilyMember("side-chat", { id: "main" });
+    assert.equal(error, refusal?.error ?? null);
+    assert.deepEqual(cleared, refusal ? [] : ["side-chat"]);
+  }
 });

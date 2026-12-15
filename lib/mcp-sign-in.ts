@@ -32,6 +32,9 @@ import type {
   McpSignInOptions,
   PiSdkInternals,
 } from "./pi-sdk-internals";
+import { errorMessage } from "./errors";
+import { isRecord } from "./is-record";
+import { shortenText } from "./text-cut";
 
 // The URL rule, the sign-out counts and the guarded store live in
 // `lib/mcp-sign-out.ts`, which Tests use too; re-exported for the routes.
@@ -103,14 +106,6 @@ export const MCP_SIGN_IN_MAX_PASTE_CHARS = 16 * 1024;
 
 const ENDED: ReadonlySet<McpSignInPhase> = new Set<McpSignInPhase>(["done", "failed", "cancelled", "expired"]);
 const DENIAL_MAX_CHARS = 500;
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 // ---------------------------------------------------------------------------
 // What a flow needs from the SDK, replaceable in tests
@@ -633,7 +628,7 @@ export function pasteMcpSignInRedirect(flowId: string, input: unknown): McpSignI
   const denied = url.searchParams.get("error");
   if (denied) {
     const description = url.searchParams.get("error_description") ?? denied;
-    return refuse(400, "redirect-denied", description.length > DENIAL_MAX_CHARS ? `${description.slice(0, DENIAL_MAX_CHARS - 1)}…` : description);
+    return refuse(400, "redirect-denied", shortenText(description, DENIAL_MAX_CHARS));
   }
   if (!url.searchParams.get("code")) return refuse(400, "redirect-no-code", "The address does not contain an authorization code");
   setPhase(flow, "finishing");

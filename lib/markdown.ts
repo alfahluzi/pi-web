@@ -4,7 +4,6 @@ import { defaultUrlTransform, type Options as ReactMarkdownOptions } from "react
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkMath from "remark-math";
@@ -42,14 +41,31 @@ const markdownSanitizeSchema = {
   strip: [...(defaultSchema.strip || []), "iframe", "object", "style", "form"],
 };
 
-/** react-markdown's URL filter, plus links to the apps above. */
-export function markdownAppUrlTransform(value: string): string {
-  return appLinkPattern.test(value) ? value : defaultUrlTransform(value);
+/**
+ * react-markdown's URL filter, plus links to the apps above. A URL it refuses
+ * leaves no attribute, as the sanitizer's refusals do: react-markdown's own
+ * filter writes `href=""`, a link to Pi Web itself that the chat opens in a
+ * new tab.
+ */
+export function markdownAppUrlTransform(value: string): string | undefined {
+  if (appLinkPattern.test(value)) return value;
+  const safe = defaultUrlTransform(value);
+  return safe || !value ? safe : undefined;
 }
 
-/** Also keeps `file:` links, for renderers that open local files in the app. */
-export function markdownUrlTransform(value: string): string {
-  return /^file:/i.test(value) ? value : markdownAppUrlTransform(value);
+// A bare file name with a line suffix (`app.ts:42`): isBareFileLineHref() in
+// lib/file-links.ts, repeated because this module imports no local one (its
+// tests load it without a bundler).
+const BARE_FILE_LINE_HREF = /^[^\s/:?#]+\.[a-zA-Z0-9]+:\d+(?:[:-]\d+)?(?:[?#]|$)/;
+
+/**
+ * Also keeps `file:` links and a bare file name with a line suffix
+ * (`app.ts:42`, which reads as a scheme), for renderers that open local files
+ * in the app. The sanitizer lets the bare form through to this filter
+ * (`rehypeProtectBareFileLinks`).
+ */
+export function markdownUrlTransform(value: string): string | undefined {
+  return /^file:/i.test(value) || BARE_FILE_LINE_HREF.test(value) ? value : markdownAppUrlTransform(value);
 }
 
 /** A link that leaves the page: it names a scheme or another host. */
@@ -138,6 +154,11 @@ function rewriteEscapedInlineCodeBackticks(line: string): string {
   });
 }
 
+// A code span on one line: a whole backtick run, then content, then a run of
+// the same length that no further backtick follows. The character before the
+// opening run is kept (no lookbehind, see AGENTS.md).
+const inlineCodeSpanPattern = /(^|[^`])(`+)(?!`)[^\n]*?[^`\n]\2(?!`)/g;
+
 export function normalizeDisplayMath(markdown: string): string {
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
@@ -172,7 +193,12 @@ export function normalizeDisplayMath(markdown: string): string {
       continue;
     }
 
-    const rawCodeOpen = line.match(/<(code|pre|script|style)\b/i);
+    // A tag named in inline code (`<pre>`) is text, not raw HTML: only a tag
+    // outside a code span opens a raw block, as in splitMarkdownBlocks(). The
+    // spans are blanked, not removed, so the closing tag is looked for in the
+    // line as written: backticks after a raw tag do not make a code span.
+    const prose = line.replace(inlineCodeSpanPattern, (span, before: string) => before + " ".repeat(span.length - before.length));
+    const rawCodeOpen = prose.match(/<(code|pre|script|style)\b/i);
     if (rawCodeOpen) {
       const tag = rawCodeOpen[1].toLowerCase();
       const remainder = line.slice((rawCodeOpen.index ?? 0) + rawCodeOpen[0].length);
@@ -196,7 +222,8 @@ export function normalizeDisplayMath(markdown: string): string {
       continue;
     }
 
-    const bracketDisplayOneLine = line.match(/^([ ]{0,3})\\\[[ \t]*(.+?)[ \t]*\\\][ \t]*$/);
+    const bracketLine = splitBlockquote(line);
+    const bracketDisplayOneLine = bracketLine.content.match(/^([ ]{0,3})\\\[[ \t]*(.+?)[ \t]*\\\][ \t]*$/);
     if (bracketDisplayOneLine) {
       const math = bracketDisplayOneLine[2].trim();
       if (math) {
@@ -206,39 +233,39 @@ export function normalizeDisplayMath(markdown: string): string {
         // mis-parse the fence pair: the opening `$$` turns into an empty math node
         // and the closing one swallows the rest of the document as math content.
         normalized.push(
-          `${bracketDisplayOneLine[1]}$$`,
-          `${bracketDisplayOneLine[1]}${math}`,
-          `${bracketDisplayOneLine[1]}$$`,
+          `${bracketLine.prefix}${bracketDisplayOneLine[1]}$$`,
+          `${bracketLine.prefix}${bracketDisplayOneLine[1]}${math}`,
+          `${bracketLine.prefix}${bracketDisplayOneLine[1]}$$`,
         );
         continue;
       }
     }
 
-    const looseBracketDisplayOneLine = line.match(/^([ ]{0,3})\[[ \t]*(.+?)[ \t]*\][ \t]*$/);
+    const looseBracketDisplayOneLine = bracketLine.content.match(/^([ ]{0,3})\[[ \t]*(.+?)[ \t]*\][ \t]*$/);
     if (looseBracketDisplayOneLine) {
       const math = looseBracketDisplayOneLine[2].trim();
       if (isLikelyMathExpression(math)) {
         normalized.push(
-          `${looseBracketDisplayOneLine[1]}$$`,
-          `${looseBracketDisplayOneLine[1]}${math}`,
-          `${looseBracketDisplayOneLine[1]}$$`,
+          `${bracketLine.prefix}${looseBracketDisplayOneLine[1]}$$`,
+          `${bracketLine.prefix}${looseBracketDisplayOneLine[1]}${math}`,
+          `${bracketLine.prefix}${looseBracketDisplayOneLine[1]}$$`,
         );
         continue;
       }
     }
 
-    const bracketDisplayStart = line.match(/^([ ]{0,3})\\\[[ \t]*$/);
+    const bracketDisplayStart = bracketLine.content.match(/^([ ]{0,3})\\\[[ \t]*$/);
     if (bracketDisplayStart) {
-      const closingIndex = findBracketDisplayClose(lines, index + 1);
+      const closingIndex = findBracketDisplayClose(lines, index + 1, bracketLine.prefix);
       if (closingIndex !== -1) {
         // Same lazy-continuation guard as above: indent content lines that sit at
         // column 0 so the block stays parseable when nested inside a list item.
         normalized.push(
-          `${bracketDisplayStart[1]}$$`,
+          `${bracketLine.prefix}${bracketDisplayStart[1]}$$`,
           ...lines.slice(index + 1, closingIndex).map((mathLine) =>
-            indentDisplayMathContent(mathLine, bracketDisplayStart[1]),
+            `${bracketLine.prefix}${indentDisplayMathContent(withoutBlockquotePrefix(mathLine, bracketLine.prefix), bracketDisplayStart[1])}`,
           ),
-          `${bracketDisplayStart[1]}$$`,
+          `${bracketLine.prefix}${bracketDisplayStart[1]}$$`,
         );
         index = closingIndex;
         continue;
@@ -400,9 +427,11 @@ function indentDisplayMathContent(line: string, indent: string): string {
   return `${indent.slice(leadingSpaces)}${line}`;
 }
 
-function findBracketDisplayClose(lines: string[], startIndex: number): number {
+function findBracketDisplayClose(lines: string[], startIndex: number, blockquotePrefix = ""): number {
   for (let index = startIndex; index < lines.length; index++) {
-    const line = lines[index];
+    const raw = lines[index];
+    if (blockquotePrefix && !raw.startsWith(blockquotePrefix)) return -1;
+    const line = blockquotePrefix ? raw.slice(blockquotePrefix.length) : raw;
     if (/^ {0,3}\\\][ \t]*$/.test(line)) return index;
 
     // Do not pair delimiters across another Markdown block boundary.
@@ -416,6 +445,16 @@ function findBracketDisplayClose(lines: string[], startIndex: number): number {
   }
 
   return -1;
+}
+
+/** Split a blockquote marker prefix (`> `, `> > `) from the line it precedes. */
+function splitBlockquote(line: string): { prefix: string; content: string } {
+  const match = line.match(/^((?: {0,3}>[ \t]?)+)(.*)$/);
+  return match ? { prefix: match[1], content: match[2] } : { prefix: "", content: line };
+}
+
+function withoutBlockquotePrefix(line: string, prefix: string): string {
+  return prefix && line.startsWith(prefix) ? line.slice(prefix.length) : line;
 }
 
 function updateInlineCodeMarker(line: string, initialMarkerSize: number): number {
@@ -444,10 +483,16 @@ function normalizeInlineLatexMath(line: string): string {
     /^\s{0,3}\[[^\]]+\]:/.test(line) ||
     /]\s*\(/.test(line) ||
     /<(?:!--|\/?[A-Za-z][^>]*>)/.test(line) ||
-    /\b(?:https?|file|mailto):/i.test(line) ||
-    /\b[A-Za-z]:\\/.test(line)
+    /\b(?:https?|file|mailto):/i.test(line)
   ) {
     return line;
+  }
+
+  if (/\b[A-Za-z]:\\/.test(line)) {
+    // A map such as \(F:\Sigma\to S^3\) is not a drive path. Check only
+    // outside paired math, retaining the delimiters so C:\(draft\) stays a path.
+    const outsideMath = replaceNotPrecededBy(line, "\\(", "\\", inlineLatexMathPattern, () => "\\( \\)");
+    if (/\b[A-Za-z]:\\/.test(outsideMath)) return line;
   }
 
   return replaceNotPrecededBy(line, "\\(", "\\", inlineLatexMathPattern, ([match, math]) =>
@@ -459,9 +504,6 @@ function isLikelyMathExpression(value: string): boolean {
   return /\\[A-Za-z]+/.test(value) && !/\b(?:https?|file|mailto):|\b[A-Za-z]:\\|^\\\\/i.test(value);
 }
 
-// Parse YAML frontmatter into a `yaml` node before the math/GFM plugins run, so
-// the raw metadata never leaks into the rendered output (without it, the opening
-// `---` becomes an <hr> and the closing `---` turns the YAML into a setext heading).
 // singleTilde:false requires ~~double~~ tildes for strikethrough. A single `~`
 // is the standard CJK numeric-range separator (e.g. "5~7U", "100~200倍"), and
 // GFM's default single-tilde strikethrough silently mangled such ranges (#385).
@@ -589,8 +631,10 @@ function remarkWindowsFileLinks() {
   };
 }
 
+// No front matter: a chat message is not a file, and a reply opening with a
+// `---` line shows a rule over the rest, as pi's TUI does. Parsing front matter
+// here hid everything up to the next `---` line (#2011).
 export const markdownRemarkPlugins: ReactMarkdownOptions["remarkPlugins"] = [
-  [remarkFrontmatter, ["yaml"]],
   [remarkGfm, remarkGfmOptions],
   remarkCjkFriendly,
   remarkSplitAutolinkLiterals,
@@ -710,14 +754,10 @@ export const markdownTextLayoutRemarkPlugins: ReactMarkdownOptions["remarkPlugin
   ...(markdownRemarkPlugins ?? []),
   remarkTextLayout,
 ];
-export const markdownPreviewRemarkPlugins: ReactMarkdownOptions["remarkPlugins"] = [
-  [remarkFrontmatter, ["yaml"]],
-  [remarkGfm, remarkGfmOptions],
-  remarkCjkFriendly,
-  remarkSplitAutolinkLiterals,
-  remarkCurrencySafeMath,
-  remarkWindowsFileLinks,
-];
+// A file preview parses as chat does: its metadata block is split off before
+// (`splitMarkdownMetadata()` in lib/frontmatter.ts), so a leading `---` block
+// that is not metadata renders as written.
+export const markdownPreviewRemarkPlugins: ReactMarkdownOptions["remarkPlugins"] = markdownRemarkPlugins;
 
 interface SanitizedNode {
   type?: string;
@@ -759,6 +799,40 @@ function rehypeMatchClobberedIds(): (tree: unknown) => void {
   };
 }
 
+// rehype-sanitize reads `app.ts:42` as the unknown scheme `app.ts:` and drops
+// the href before the URL filter, which alone knows whether the renderer opens
+// local files. The bare form goes through the sanitizer behind an allowed
+// `file:` prefix and comes back right after it; only hrefs that are the bare
+// form are restored, so the prefix cannot unwrap anything else.
+const BARE_FILE_LINE_PROTECTED = "file:bare-file-line:";
+
+function rewriteHrefs(rewrite: (href: string) => string): () => (tree: unknown) => void {
+  return () => (tree: unknown): void => {
+    const visit = (node: SanitizedNode): void => {
+      if (!node || typeof node !== "object") return;
+      const href = node.properties?.href;
+      if (node.type === "element" && typeof href === "string") node.properties!.href = rewrite(href);
+      for (const child of node.children ?? []) visit(child);
+    };
+    visit(tree as SanitizedNode);
+  };
+}
+
+const rehypeProtectBareFileLinks = rewriteHrefs((href) => (
+  BARE_FILE_LINE_HREF.test(href) ? BARE_FILE_LINE_PROTECTED + href : href
+));
+
+const rehypeRestoreBareFileLinks = rewriteHrefs((href) => {
+  const bare = href.startsWith(BARE_FILE_LINE_PROTECTED) ? href.slice(BARE_FILE_LINE_PROTECTED.length) : "";
+  return BARE_FILE_LINE_HREF.test(bare) ? bare : href;
+});
+
+const markdownSanitizePlugins: NonNullable<ReactMarkdownOptions["rehypePlugins"]> = [
+  rehypeProtectBareFileLinks,
+  [rehypeSanitize, markdownSanitizeSchema],
+  rehypeRestoreBareFileLinks,
+];
+
 function hastText(node: HastContent): string {
   return node.type === "text" ? node.value : node.type === "element" ? node.children.map(hastText).join("") : "";
 }
@@ -796,7 +870,7 @@ function rehypeDisplayMathSource() {
 
 export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
   rehypeRaw,
-  [rehypeSanitize, markdownSanitizeSchema],
+  ...markdownSanitizePlugins,
   rehypeMatchClobberedIds,
   rehypeDisplayMathSource,
   [rehypeKatex, { throwOnError: false, strict: false }],
@@ -829,7 +903,7 @@ function markdownHeadingAnchors() {
 // Anchors come before KaTeX, which writes each formula's text twice.
 export const markdownDocumentRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
   rehypeRaw,
-  [rehypeSanitize, markdownSanitizeSchema],
+  ...markdownSanitizePlugins,
   markdownHeadingAnchors,
   rehypeDisplayMathSource,
   [rehypeKatex, { throwOnError: false, strict: false }],
@@ -837,7 +911,7 @@ export const markdownDocumentRehypePlugins: ReactMarkdownOptions["rehypePlugins"
 
 export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
   rehypeRaw,
-  [rehypeSanitize, markdownSanitizeSchema],
+  ...markdownSanitizePlugins,
   rehypeMatchClobberedIds,
   [rehypeKatex, { throwOnError: false, strict: false }],
 ];

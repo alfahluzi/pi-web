@@ -4,8 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MarkdownBody } from "./MarkdownBody";
 import { copyText } from "@/lib/clipboard";
 import { parseSystemPrompt } from "@/lib/system-prompt-markdown";
-
-type Translate = (key: string, params?: Record<string, string | number>) => string;
+import type { Translate } from "@/lib/i18n/types";
 
 interface Props {
   loading: boolean;
